@@ -163,6 +163,8 @@ public class ScriptControlViewer extends Composite {
 	private static final String __INIT__SCRIPT = "/pyscripts/__init__.py";
 	private static final String PRE_RUN_SCRIPT = "/pyscripts/pre_run.py";
 	private static final String POST_RUN_SCRIPT	= "/pyscripts/post_run.py";
+	// Minimum interval (ms) between two accepted clicks on an action button; faster clicks are ignored.
+	private static final long ACTION_CLICK_GUARD_MS = 1000;
 //	private static final String INTERNAL_FOLDER_PATH = ResourcesPlugin.getWorkspace().getRoot().getLocation().toString() + "/Internal";
 	public static final String WORKSPACE_FOLDER_PATH = ResourcesPlugin.getWorkspace().getRoot().getLocation().toString();
 	public static final String GUMTREE_SCRIPTING_LIST_PROPERTY = "gumtree.scripting.menuitems";
@@ -1613,10 +1615,27 @@ public class ScriptControlViewer extends Composite {
 				actionButton.setBackground(highlightColor);
 			}
 		}
+		final boolean isToggle = (buttonType == SWT.TOGGLE);
 		actionButton.addSelectionListener(new SelectionListener() {
-			
+
+			// OS timestamp (ms) of the last accepted click, used to suppress double clicks.
+			private int lastClickTime;
+			private boolean hasClicked = false;
+
 			@Override
 			public void widgetSelected(SelectionEvent e) {
+				// Use the OS event time rather than the current time so that clicks queued
+				// while the UI thread was busy are still recognised as a double click.
+				// Unsigned difference handles wrap-around of the int timestamp.
+				if (hasClicked && ((e.time - lastClickTime) & 0xFFFFFFFFL) < ACTION_CLICK_GUARD_MS) {
+					if (isToggle) {
+						// revert the selection change caused by the ignored click
+						actionButton.setSelection(!actionButton.getSelection());
+					}
+					return;
+				}
+				hasClicked = true;
+				lastClickTime = e.time;
 				String command = action.getCommand();
 				if (command != null) {
 //					currentButton = actionButton;
