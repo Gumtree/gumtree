@@ -135,9 +135,10 @@ function searchDatabase() {
 		if (status == "success") {
 			updateUserArea(true, 'myNotebook.html');
 			$('#id_search_db_inner').html(data);
-//			$('.class_div_search_file').click(function(e) {
-//				load($(this).attr('session'), $(this).attr('name'), searchPattern);
-//			});
+			bindArchiveResults('#id_search_db_inner', decodeURIComponent(searchPattern), {
+				sessionValid: function() { updateUserArea(true, 'myNotebook.html'); },
+				sessionExpired: function() { updateUserArea(false); }
+			});
 		}
 	})
 	.fail(function(e) {

@@ -2,6 +2,7 @@ package org.gumtree.service.db;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.StringReader;
 import java.text.SimpleDateFormat;
@@ -34,8 +35,35 @@ public class LoggingDB {
 //		db = ObjectDBService.getDb(LOGGING_DB_FILENAME);
 //	}
 
+	private static final String PROP_LOGGINGDB_SAVEPATH = "gumtree.loggingDB.savePath";
+
 	public LoggingDB(String dbName) {
 		db = ObjectDBService.getDb(dbName);
+	}
+
+	private LoggingDB(ObjectDBService db) {
+		this.db = db;
+	}
+
+	/**
+	 * Lists the archive file names of the given logging DB (created by
+	 * {@link #archive()}), newest first.
+	 */
+	public static List<String> listArchives(String dbName) {
+		return ObjectDBService.listArchives(System.getProperty(PROP_LOGGINGDB_SAVEPATH), dbName);
+	}
+
+	/**
+	 * Opens an archived logging DB, as listed by {@link #listArchives(String)}.
+	 * The returned instance is private to the caller (not shared through the
+	 * DB cache), so the caller must {@link #close()} it when done.
+	 */
+	public static LoggingDB openArchive(String archiveName) throws IOException {
+		String path = System.getProperty(PROP_LOGGINGDB_SAVEPATH);
+		if (path == null || !new File(path, archiveName).isFile()) {
+			throw new IOException("archived database not found: " + archiveName);
+		}
+		return new LoggingDB(new ObjectDBService(path, archiveName));
 	}
 
 //	public synchronized static LoggingDB getInstance(){
@@ -49,9 +77,17 @@ public class LoggingDB {
 		return new LoggingDB(dbName);
 	}
 
-//	public void archive(){
-//		db.newDBInstance();
-//	}
+	/**
+	 * Archives the current logging database to a timestamped file
+	 * (&lt;name&gt;_yyyy-MM-dd'T'HH-mm-ss.rdf) and continues logging into a new,
+	 * empty database with the original name.
+	 *
+	 * @throws IOException if the current file cannot be archived; logging then
+	 *             continues in the existing database
+	 */
+	public synchronized void archive() throws IOException, RecordsFileException {
+		db.newDBInstance();
+	}
 	
 	public void appendImageEntry(String name, BufferedImage image, String footer) 
 			throws IOException, RecordsFileException {
