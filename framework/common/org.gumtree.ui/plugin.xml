@@ -50,6 +50,14 @@
             name="Script Console"
             restorable="true">
       </view>
+      <view
+            allowMultiple="true"
+            category="org.eclipse.ui"
+            class="org.gumtree.ui.service.db.ObjectDBView"
+            id="org.gumtree.ui.objectDBView"
+            name="Object Database"
+            restorable="true">
+      </view>
    </extension>
     <extension
          point="org.gumtree.ui.tools">
