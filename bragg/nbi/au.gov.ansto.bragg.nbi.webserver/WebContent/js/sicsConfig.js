@@ -1553,7 +1553,8 @@ class PropertyRow {
 		var cRow = bt.parent().parent();
 		cRow.remove();
 		
-		_dirtyFlag = true;
+		const obj = this;
+		obj.device.setDirtyFlag();
 		if (isPair) {
 			var newVal = {};
 			var trs = tbody.find('tr');
@@ -1997,6 +1998,7 @@ class SignOutButton {
 	constructor($bt)
 	{
 		this.$bt = $bt;
+		this.init();
 	}
 	
 	init() {
