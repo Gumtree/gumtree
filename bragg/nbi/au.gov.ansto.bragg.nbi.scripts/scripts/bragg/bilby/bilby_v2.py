@@ -167,7 +167,26 @@ __fixedStage__ = {
        0 : 100000,
        1 : 0.0,
        2 : -100000,
-       }    
+       }   
+
+__pressure_stage__ = {
+         0 : 400.0,
+         1 : 350.0,
+         2 : 300.0,
+         3 : 250.0,
+         4 : 200.0,
+         5 : 150.0,
+         6 : 100.0,
+         7 : 1.5,                      
+         8 : -100.0,
+         9 : -150.0,
+         10 : -200.0,
+         11 : -250.0,
+         12 : -300.0,
+         13 : -350.0,
+         14 : -400.0,
+                    }
+ 
 
 __sampleMap__ = {
                  'fixed': __fixedStage__,
@@ -177,6 +196,7 @@ __sampleMap__ = {
                  '12': __sampleMap12__, 
 #                  '16': __sampleMap16__,
                  'meer16' : __meerMap16__,
+                 'pressure': __pressure_stage__,
                  }
 
 __meer_devices__ = ['meer16']
@@ -703,7 +723,13 @@ def scan10(sample_position, collect_time, sample_name = None, thickness = 0):
         if not sample_name is None:
             control.execute('samplename ' + str(sample_name))
         
-        control.execute('samplethickness ' + str(thickness))
+        try:
+            thickness_value = float(thickness)
+        except:
+            thickness_value = 0
+        if math.isnan(thickness_value) :
+            thickness_value = 0
+        control.execute('samplethickness ' + str(thickness_value))
 #        cur_samx = samx()
 #         time.sleep(1)
         log("Collection time set to " + str(collect_time) + " seconds")
