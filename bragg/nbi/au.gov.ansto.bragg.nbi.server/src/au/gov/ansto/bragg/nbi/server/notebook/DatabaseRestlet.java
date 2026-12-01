@@ -1,12 +1,15 @@
 package au.gov.ansto.bragg.nbi.server.notebook;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.List;
 
 import org.gumtree.core.object.IDisposable;
 import org.gumtree.service.db.ControlDB;
 import org.gumtree.service.db.LoggingDB;
+import org.gumtree.service.db.ObjectDBService;
 import org.gumtree.service.db.ProposalDB;
 import org.gumtree.service.db.SessionDB;
 import org.json.JSONArray;
@@ -36,6 +39,14 @@ public class DatabaseRestlet extends Restlet implements IDisposable {
 	private final static String SEG_NAME_SEARCH = "search";
 	private final static String SEG_NAME_SEARCH_ALL = "searchAll";
 	private final static String SEG_NAME_SEARCH_MINE = "searchMine";
+	private final static String SEG_NAME_ARCHIVE = "archive";
+	private final static String QUERY_ARCHIVE_NAME = "name";
+	private final static String QUERY_ENTRY_START = "start";
+	private final static String QUERY_ENTRY_LENGTH = "length";
+	private final static int DEFAULT_ENTRY_LENGTH = 20;
+	private final static int MAX_ENTRY_LENGTH = 200;
+	private static final String ARCHIVE_FREFIX = "<div class=\"class_div_search_db class_div_search_archive\" "
+			+ "name=\"$filename\" session=\"$session\" archive=\"$filename\" title=\"Click to open this archived database\">";
 	private final static String QUERY_ID_KEY = "key";
 	private final static String QUERY_ID_HTML = "html";
 	private final static String QUERY_SESSION_ID = "session";
@@ -131,6 +142,74 @@ public class DatabaseRestlet extends Restlet implements IDisposable {
 		return null;
 	}
 	
+	/**
+	 * Searches the archived logging DBs of a proposal (newest first) and
+	 * returns the result blocks, each headed with the archive time.
+	 * An archive that cannot be read is logged and skipped.
+	 */
+	private String searchArchives(String proposalId, String sessionId, String pattern) {
+		StringBuilder result = new StringBuilder();
+		SimpleDateFormat displayFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+		for (String archive : LoggingDB.listArchives(proposalId)) {
+			LoggingDB archiveDb = null;
+			try {
+				archiveDb = LoggingDB.openArchive(archive);
+				String searchRes = archiveDb.search(pattern);
+				if (searchRes.length() > 0) {
+					Date archived = ObjectDBService.getArchiveTime(archive);
+					String label = proposalId + " (archived "
+							+ (archived != null ? displayFormat.format(archived) : archive) + ")";
+					result.append(ARCHIVE_FREFIX.replace("$filename", archive).replace("$session", sessionId))
+							.append(SPAN_SEARCH_RESULT_HEADER).append(label).append(SPAN_END)
+							.append(searchRes).append(DIV_END);
+				}
+			} catch (Exception e) {
+				logger.error("failed to search archived logging DB " + archive, e);
+			} finally {
+				if (archiveDb != null) {
+					archiveDb.close();
+				}
+			}
+		}
+		return result.toString();
+	}
+
+	/**
+	 * True only if name is the file name of an existing archive, as listed by
+	 * LoggingDB.listArchives(). This rejects path separators and any other
+	 * file in the database folder.
+	 */
+	private static boolean isValidArchiveName(String name) {
+		if (name == null || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0
+				|| ObjectDBService.getArchiveTime(name) == null) {
+			return false;
+		}
+		String proposalId = name.substring(0, name.lastIndexOf('_'));
+		return LoggingDB.listArchives(proposalId).contains(name);
+	}
+
+	/**
+	 * Same rule as NotebookRestlet.allowReadHistoryPage(): managers can read
+	 * any archive, other users only archives of proposals in their own
+	 * proposal list. archiveName must already match the archive name pattern.
+	 */
+	private static boolean allowReadArchive(UserSessionObject session, String archiveName)
+			throws Exception {
+		if (NotebookRestlet.isManager(session)) {
+			return true;
+		}
+		String proposalId = archiveName.substring(0, archiveName.lastIndexOf('_'));
+		JSONArray proposals = UserSessionService.getProposals(session);
+		if (proposals != null) {
+			for (int i = 0; i < proposals.length(); i++) {
+				if (proposalId.equals(String.valueOf(proposals.get(i)))) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	@Override
 	public void handle(final Request request, final Response response) {
 		
@@ -182,6 +261,76 @@ public class DatabaseRestlet extends Restlet implements IDisposable {
 				} catch (Exception e) {
 					response.setStatus(Status.SERVER_ERROR_INTERNAL, e.toString());
 					return;
+				}
+			} else if (SEG_NAME_NEW.equals(seg)) {
+				// Archive the current proposal's logging DB to a timestamped
+				// file and continue logging into a new, empty DB.
+				try {
+					if (!NotebookRestlet.isManager(session)) {
+						response.setStatus(Status.SERVER_ERROR_INTERNAL, "Error: your privilege does not allow archiving this DB.");
+						return;
+					}
+					String sessionId = controlDb.getCurrentSessionId();
+					String dbName = proposalDb.findProposalId(sessionId);
+					if (dbName == null || dbName.trim().length() == 0) {
+						response.setStatus(Status.SERVER_ERROR_INTERNAL, "Error: no proposal is linked to the current session.");
+						return;
+					}
+					LoggingDB db = LoggingDB.getInstance(dbName);
+					db.archive();
+					logger.info("logging DB archived for proposal " + dbName + " by " + session.getUserName());
+				} catch (Exception e) {
+					logger.error("failed to archive logging DB", e);
+					response.setStatus(Status.SERVER_ERROR_INTERNAL, e.toString());
+					return;
+				}
+			} else if (SEG_NAME_ARCHIVE.equals(seg)) {
+				// Returns a page of entries of an archived logging DB, newest
+				// first, as "start:end;html" (same format as notebook/db).
+				LoggingDB archiveDb = null;
+				try {
+					Form queryForm = request.getResourceRef().getQueryAsForm();
+					String name = queryForm.getValues(QUERY_ARCHIVE_NAME);
+					if (name == null || ObjectDBService.getArchiveTime(name) == null) {
+						response.setStatus(Status.CLIENT_ERROR_NOT_FOUND, "Error: archived database not found.");
+						return;
+					}
+					// Check access before existence, so users cannot probe for
+					// other proposals' archives.
+					if (!allowReadArchive(session, name)) {
+						response.setStatus(Status.CLIENT_ERROR_FORBIDDEN, "Error: your privilege does not allow accessing this archived database.");
+						return;
+					}
+					if (!isValidArchiveName(name)) {
+						response.setStatus(Status.CLIENT_ERROR_NOT_FOUND, "Error: archived database not found.");
+						return;
+					}
+					int length = DEFAULT_ENTRY_LENGTH;
+					String lengthValue = queryForm.getValues(QUERY_ENTRY_LENGTH);
+					if (lengthValue != null) {
+						try {
+							length = Math.max(1, Math.min(MAX_ENTRY_LENGTH, Integer.parseInt(lengthValue.trim())));
+						} catch (NumberFormatException e) {
+							length = DEFAULT_ENTRY_LENGTH;
+						}
+					}
+					archiveDb = LoggingDB.openArchive(name);
+					String startValue = queryForm.getValues(QUERY_ENTRY_START);
+					String html;
+					if (startValue == null || startValue.trim().length() == 0) {
+						html = archiveDb.getEntries(length);
+					} else {
+						html = archiveDb.getHtmlEntries(Integer.parseInt(startValue.trim()), length);
+					}
+					response.setEntity(html, MediaType.TEXT_PLAIN);
+				} catch (Exception e) {
+					logger.error("failed to read archived logging DB", e);
+					response.setStatus(Status.SERVER_ERROR_INTERNAL, e.toString());
+					return;
+				} finally {
+					if (archiveDb != null) {
+						archiveDb.close();
+					}
 				}
 			} else if (SEG_NAME_SEARCH.equals(seg)) {
 				try {
@@ -241,30 +390,32 @@ public class DatabaseRestlet extends Restlet implements IDisposable {
 	//					//						sessionPairs[index++] = sessionDb.getSessionValue(id);
 	//				}
 					List<String> proposalIds = proposalDb.listProposalIds();
-					String[] sessionPairs = new String[proposalIds.size()];
-					int index = 0;
+					// Only proposals with a session; a fixed-size array would
+					// leave null slots and make Arrays.sort() throw.
+					List<String> pairList = new ArrayList<String>();
 					for (String proposalId : proposalIds) {
 						String sessionId = proposalDb.getLastSessionId(proposalId);
 						if (sessionId != null) {
-							sessionPairs[index++] = proposalId + ":" + proposalDb.getLastSessionId(proposalId);						
+							pairList.add(proposalId + ":" + sessionId);
 						}
 					}
+					String[] sessionPairs = pairList.toArray(new String[pairList.size()]);
 					Arrays.sort(sessionPairs);
-					String responseText = "";
+					StringBuilder responseText = new StringBuilder();
 					for (int i = sessionPairs.length - 1; i >= 0; i--) {
 						String[] pair = sessionPairs[i].split(":");
-	
+
 						LoggingDB db = LoggingDB.getInstance(pair[0]);
-						
-	//					HtmlSearchHelper helper = new HtmlSearchHelper(new File(filename));
+
 						String searchRes = db.search(pattern);
 						if (searchRes.length() > 0){
-							searchRes = FILE_FREFIX.replace("$filename", pair[0]).replace("$session", pair[1]) 
+							searchRes = FILE_FREFIX.replace("$filename", pair[0]).replace("$session", pair[1])
 									+ SPAN_SEARCH_RESULT_HEADER + pair[0] + SPAN_END + searchRes + DIV_END;
 						}
-						responseText += searchRes;
+						responseText.append(searchRes);
+						responseText.append(searchArchives(pair[0], pair[1], pattern));
 					}
-					response.setEntity(responseText, MediaType.TEXT_PLAIN);
+					response.setEntity(responseText.toString(), MediaType.TEXT_PLAIN);
 				} catch (Exception e) {
 					response.setStatus(Status.SERVER_ERROR_INTERNAL, e.toString());
 					return;
@@ -296,44 +447,37 @@ public class DatabaseRestlet extends Restlet implements IDisposable {
 					for (int i = 0; i < proposalArray.length(); i++) {
 						proposalIds.add(proposalArray.getString(i));
 					}
-					String[] sessionPairs = new String[proposalIds.size()];
-					int index = 0;
+					// Only proposals with a session; a fixed-size array would
+					// leave null slots and make Arrays.sort() throw.
+					List<String> pairList = new ArrayList<String>();
 					for (String proposalId : proposalIds) {
 						String sessionId = proposalDb.getLastSessionId(proposalId);
 						if (sessionId != null) {
-							sessionPairs[index++] = proposalId + ":" + proposalDb.getLastSessionId(proposalId);						
+							pairList.add(proposalId + ":" + sessionId);
 						}
 					}
+					String[] sessionPairs = pairList.toArray(new String[pairList.size()]);
 					Arrays.sort(sessionPairs);
-					String responseText = "";
+					StringBuilder responseText = new StringBuilder();
 					for (int i = sessionPairs.length - 1; i >= 0; i--) {
 						String[] pair = sessionPairs[i].split(":");
-	
+
 						LoggingDB db = LoggingDB.getInstance(pair[0]);
-						
-	//					HtmlSearchHelper helper = new HtmlSearchHelper(new File(filename));
+
 						String searchRes = db.search(pattern);
 						if (searchRes.length() > 0){
-							searchRes = FILE_FREFIX.replace("$filename", pair[0]).replace("$session", pair[1]) 
+							searchRes = FILE_FREFIX.replace("$filename", pair[0]).replace("$session", pair[1])
 									+ SPAN_SEARCH_RESULT_HEADER + pair[0] + SPAN_END + searchRes + DIV_END;
 						}
-						responseText += searchRes;
+						responseText.append(searchRes);
+						responseText.append(searchArchives(pair[0], pair[1], pattern));
 					}
-					response.setEntity(responseText, MediaType.TEXT_PLAIN);
+					response.setEntity(responseText.toString(), MediaType.TEXT_PLAIN);
 				} catch (Exception e) {
 					response.setStatus(Status.SERVER_ERROR_INTERNAL, e.toString());
 					return;
 				}
 			}
-//		else if (SEG_NAME_NEW.equals(seg)) {
-//			try {
-//				LoggingDB.getInstance().archive();
-//			} catch (Exception e) {
-//				response.setStatus(Status.SERVER_ERROR_INTERNAL, e.toString());
-//				return;
-//			}
-//		}
-		
 //		else if (SEG_NAME_LOAD.equals(seg)) {
 //			Form queryForm = request.getResourceRef().getQueryAsForm();
 //		    String fileId = queryForm.getValues(QUERY_FILE_ID);

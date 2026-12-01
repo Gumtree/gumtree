@@ -181,9 +181,10 @@ function searchDatabase() {
 		if (status == "success") {
 			updateUserArea(true, 'notebookAdmin.html', false);
 			$('#id_search_db_inner').html(data);
-//			$('.class_div_search_file').click(function(e) {
-//				load($(this).attr('session'), $(this).attr('name'), searchPattern);
-//			});
+			bindArchiveResults('#id_search_db_inner', decodeURIComponent(searchPattern), {
+				sessionValid: function() { updateUserArea(true, 'notebookAdmin.html', false); },
+				sessionExpired: function() { updateUserArea(false, 'notebookAdmin.html', false); }
+			});
 		}
 	})
 	.fail(function(e) {
@@ -192,7 +193,7 @@ function searchDatabase() {
 		} else {
 			alert( "error searching the database.");
 		}
-	});	
+	});
 }
 
 function rgbToHsl(r, g, b) {
@@ -479,6 +480,50 @@ $(function() {
 	        }
 	    });
 	    
+	});
+});
+
+function archiveDatabase() {
+	var getUrl = "db/new?" + (new Date()).getTime();
+	$.get(getUrl, function(data, status) {
+		if (status == "success") {
+			updateUserArea(true, 'notebookAdmin.html', false);
+			alert("The logging database of the current proposal has been archived. New entries will go into a new, empty database.");
+		}
+	})
+	.fail(function(e) {
+		if (e.status == 401) {
+			updateUserArea(false, 'notebookAdmin.html', false);
+		} else {
+			var msg = (e.statusText && e.statusText.length > 0) ? e.statusText : "unknown error";
+			alert("error archiving the database: " + msg);
+		}
+	});
+}
+
+$(function() {
+	$("#id_a_archiveDb").click(function(e) {
+		$('<div></div>').appendTo('body')
+		  .html('<div class="class_confirm_dialog"><p>This archives the logging database of the current proposal '
+				  + 'to a timestamped file and starts a new, empty database.</p>'
+				  + '<p>Archived entries will no longer appear in notebook history or database search.</p>'
+				  + '<p>To continue, press Yes button.</p></div>')
+		  .dialog({
+		      modal: true, title: 'Confirm Archiving Database', zIndex: 10000, autoOpen: true,
+		      width: 'auto', resizable: false,
+		      buttons: {
+		          Yes: function () {
+		        	  archiveDatabase();
+		        	  $(this).dialog("close");
+		          },
+		          No: function () {
+		              $(this).dialog("close");
+		          }
+		      },
+		      close: function (event, ui) {
+		          $(this).remove();
+		      }
+		});
 	});
 });
 

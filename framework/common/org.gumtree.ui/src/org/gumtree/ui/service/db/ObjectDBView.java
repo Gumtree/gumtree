@@ -19,6 +19,7 @@ import org.eclipse.jface.dialogs.MessageDialog;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.SWTError;
 import org.eclipse.swt.browser.Browser;
+import org.eclipse.swt.custom.BusyIndicator;
 import org.eclipse.swt.custom.CTabFolder;
 import org.eclipse.swt.custom.CTabItem;
 import org.eclipse.swt.custom.SashForm;
@@ -35,6 +36,7 @@ import org.eclipse.swt.events.SelectionEvent;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Composite;
+import org.eclipse.swt.widgets.Control;
 import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.FileDialog;
 import org.eclipse.swt.widgets.Label;
@@ -48,7 +50,14 @@ import org.eclipse.ui.PlatformUI;
 import org.eclipse.ui.part.ViewPart;
 import org.gumtree.service.db.RecordReader;
 import org.gumtree.service.db.RecordsFile;
+import org.gumtree.service.db.RecordsFileChecker;
+import org.gumtree.service.db.RecordsFileChecker.Issue;
+import org.gumtree.service.db.RecordsFileChecker.Report;
+import org.gumtree.service.db.RecordsFileChecker.Severity;
 import org.gumtree.service.db.RecordsFileException;
+import org.gumtree.service.db.RecordsFileRepair;
+import org.gumtree.service.db.RecordsFileRepair.Item;
+import org.gumtree.service.db.RecordsFileRepair.Plan;
 
 /**
  * Read-only browser for Gumtree object database files (*.rdf) created by
@@ -58,6 +67,11 @@ import org.gumtree.service.db.RecordsFileException;
  * HTML produced by LoggingDB / CatalogDB). The file is opened with access mode
  * "r" so it is never modified, and rows are loaded lazily through a virtual
  * table so large notebook databases open quickly.
+ * <p>
+ * Every opened file is checked with {@link RecordsFileChecker}; problems such
+ * as unowned space in the data region, overlapping records or corrupt index
+ * entries are listed in the Issues tab. "Check Integrity" additionally
+ * verifies that every record's data can be deserialised.
  */
 public class ObjectDBView extends ViewPart {
 
@@ -73,6 +87,10 @@ public class ObjectDBView extends ViewPart {
 	private Text detailText;
 	private Browser browser;
 	private CTabFolder detailFolder;
+	private CTabItem textItem;
+	private CTabItem htmlItem;
+	private CTabItem issuesItem;
+	private Table issuesTable;
 
 	private RecordsFile db;
 	private File dbFile;
@@ -82,9 +100,13 @@ public class ObjectDBView extends ViewPart {
 	/** Cache of loaded records, keyed by index position. */
 	private final Map<Integer, Entry> cache = new HashMap<Integer, Entry>();
 	private String lastFilterPath;
+	private Report report;
+	private String openError;
 
 	private Action refreshAction;
 	private Action closeAction;
+	private Action checkAction;
+	private Action repairAction;
 
 	/** One decoded record. */
 	private static class Entry {
@@ -168,20 +190,47 @@ public class ObjectDBView extends ViewPart {
 
 	private void createDetailArea(Composite parent) {
 		detailFolder = new CTabFolder(parent, SWT.BORDER | SWT.BOTTOM);
-		CTabItem textItem = new CTabItem(detailFolder, SWT.NONE);
+		textItem = new CTabItem(detailFolder, SWT.NONE);
 		textItem.setText("Text");
 		detailText = new Text(detailFolder, SWT.MULTI | SWT.READ_ONLY | SWT.V_SCROLL | SWT.H_SCROLL);
 		textItem.setControl(detailText);
 		try {
 			browser = new Browser(detailFolder, SWT.NONE);
-			CTabItem htmlItem = new CTabItem(detailFolder, SWT.NONE);
+			htmlItem = new CTabItem(detailFolder, SWT.NONE);
 			htmlItem.setText("HTML");
 			htmlItem.setControl(browser);
 		} catch (SWTError e) {
 			// No browser available on this platform - text view only.
 			browser = null;
+			htmlItem = null;
 		}
-		detailFolder.setSelection(0);
+		createIssuesTab();
+		detailFolder.setSelection(textItem);
+	}
+
+	private void createIssuesTab() {
+		issuesItem = new CTabItem(detailFolder, SWT.NONE);
+		issuesItem.setText("Issues");
+		issuesTable = new Table(detailFolder, SWT.FULL_SELECTION | SWT.SINGLE);
+		issuesTable.setHeaderVisible(true);
+		issuesTable.setLinesVisible(true);
+		String[] titles = { "Severity", "Record", "Key", "Offset", "Message" };
+		int[] widths = { 90, 60, 220, 80, 700 };
+		for (int i = 0; i < titles.length; i++) {
+			TableColumn column = new TableColumn(issuesTable, i == 1 || i == 3 ? SWT.RIGHT : SWT.LEFT);
+			column.setText(titles[i]);
+			column.setWidth(widths[i]);
+		}
+		issuesTable.addSelectionListener(new SelectionAdapter() {
+			@Override
+			public void widgetSelected(SelectionEvent e) {
+				TableItem[] selection = issuesTable.getSelection();
+				if (selection.length > 0 && selection[0].getData() instanceof Issue) {
+					selectRecord(((Issue) selection[0].getData()).getIndex());
+				}
+			}
+		});
+		issuesItem.setControl(issuesTable);
 	}
 
 	private void createActions() {
@@ -206,6 +255,25 @@ public class ObjectDBView extends ViewPart {
 		refreshAction.setToolTipText("Reload the database from disk");
 		refreshAction.setImageDescriptor(images.getImageDescriptor(ISharedImages.IMG_TOOL_REDO));
 
+		checkAction = new Action("Check Integrity") {
+			@Override
+			public void run() {
+				runCheck(true);
+				detailFolder.setSelection(issuesItem);
+			}
+		};
+		checkAction.setToolTipText("Check the file structure and that every record can be read");
+		checkAction.setImageDescriptor(images.getImageDescriptor(ISharedImages.IMG_OBJS_WARN_TSK));
+
+		repairAction = new Action("Repair...") {
+			@Override
+			public void run() {
+				runRepair();
+			}
+		};
+		repairAction.setToolTipText("Rebuild the file from its readable records (the original is kept as a backup)");
+		repairAction.setImageDescriptor(images.getImageDescriptor(ISharedImages.IMG_ETOOL_CLEAR));
+
 		closeAction = new Action("Close Database") {
 			@Override
 			public void run() {
@@ -219,6 +287,8 @@ public class ObjectDBView extends ViewPart {
 		IToolBarManager toolBar = getViewSite().getActionBars().getToolBarManager();
 		toolBar.add(openAction);
 		toolBar.add(refreshAction);
+		toolBar.add(checkAction);
+		toolBar.add(repairAction);
 		toolBar.add(closeAction);
 		updateActions();
 	}
@@ -261,22 +331,230 @@ public class ObjectDBView extends ViewPart {
 	}
 
 	/**
-	 * Opens the given database file (read-only) and shows its records.
+	 * Opens the given database file (read-only), checks its structure and
+	 * shows its records. If the file cannot be opened, the check results are
+	 * still shown in the Issues tab.
 	 */
 	public void openDatabase(File file) {
 		closeDatabase();
+		dbFile = file;
+		setPartName("Object DB - " + file.getName());
+		setTitleToolTip(file.getAbsolutePath());
+		runCheck(false);
 		try {
 			db = new RecordsFile(file.getAbsolutePath(), "r");
-			dbFile = file;
 			numRecords = db.getNumRecords();
-			setPartName("Object DB - " + file.getName());
-			setTitleToolTip(file.getAbsolutePath());
 		} catch (Exception e) {
-			closeDatabase();
-			MessageDialog.openError(getSite().getShell(), "Open Object Database",
-					"Failed to open " + file.getAbsolutePath() + ":\n" + e.getMessage());
+			if (db != null) {
+				try {
+					db.close();
+				} catch (Exception ignore) {
+					// ignore
+				}
+			}
+			db = null;
+			numRecords = 0;
+			openError = "The file could not be opened: " + e;
 		}
 		applyFilter(false);
+		if (openError != null || (report != null && report.hasProblems())) {
+			detailFolder.setSelection(issuesItem);
+		}
+	}
+
+	/**
+	 * Runs the integrity check on the current file and shows the result. A
+	 * deep check also deserialises every record.
+	 */
+	private void runCheck(final boolean deep) {
+		if (dbFile == null) {
+			return;
+		}
+		final File file = dbFile;
+		BusyIndicator.showWhile(getSite().getShell().getDisplay(), new Runnable() {
+			public void run() {
+				try {
+					report = RecordsFileChecker.check(file, deep);
+				} catch (IOException e) {
+					report = null;
+					openError = "The file could not be checked: " + e;
+				}
+			}
+		});
+		updateIssues();
+		updateStatus();
+		updateActions();
+	}
+
+	/** Maximum number of dropped records listed in the repair confirmation. */
+	private static final int MAX_LISTED_DROPS = 15;
+
+	/**
+	 * Plans a repair of the current file, asks for confirmation and carries
+	 * it out. The view's own handle on the file is released during the repair
+	 * and the repaired file is reopened afterwards.
+	 */
+	private void runRepair() {
+		if (dbFile == null) {
+			return;
+		}
+		final File file = dbFile;
+		final Plan[] plan = new Plan[1];
+		final Exception[] error = new Exception[1];
+		BusyIndicator.showWhile(getSite().getShell().getDisplay(), new Runnable() {
+			public void run() {
+				try {
+					plan[0] = RecordsFileRepair.plan(file);
+				} catch (Exception e) {
+					error[0] = e;
+				}
+			}
+		});
+		if (error[0] != null) {
+			MessageDialog.openError(getSite().getShell(), "Repair Object Database",
+					"The file could not be read for repair:\n" + error[0].getMessage());
+			return;
+		}
+		List<Item> dropped = plan[0].getDroppedItems();
+		int total = plan[0].getItems().size();
+		int kept = plan[0].getKeptCount();
+		StringBuilder message = new StringBuilder();
+		if (total > 0 && kept == 0) {
+			message.append("WARNING: no record can be recovered from this file.\n\n");
+		}
+		message.append("Rebuild ").append(file.getName()).append(" from its readable records?\n\n");
+		message.append(kept).append(" of ").append(total).append(" records will be kept, in their original order.");
+		if (!dropped.isEmpty()) {
+			message.append("\n\nThese records cannot be read and will be dropped:");
+			for (int i = 0; i < dropped.size() && i < MAX_LISTED_DROPS; i++) {
+				Item item = dropped.get(i);
+				message.append("\n  #").append(item.getIndex()).append(' ')
+						.append(item.getKey() != null ? item.getKey() : "<unreadable key>")
+						.append(" - ").append(item.getReason());
+			}
+			if (dropped.size() > MAX_LISTED_DROPS) {
+				message.append("\n  ... and ").append(dropped.size() - MAX_LISTED_DROPS).append(" more");
+			}
+		}
+		message.append("\n\nThe original file will be kept as ").append(plan[0].getBackupFile().getName())
+				.append(" in the same folder.");
+		message.append("\n\nClose any Gumtree application that uses this file first. If the file is in use, "
+				+ "the repair stops and the file is left unchanged.");
+		MessageDialog confirm = new MessageDialog(getSite().getShell(), "Repair Object Database", null,
+				message.toString(), dropped.isEmpty() ? MessageDialog.QUESTION : MessageDialog.WARNING,
+				new String[] { "Repair", "Cancel" }, 1);
+		if (confirm.open() != 0) {
+			return;
+		}
+		// Release this view's handle, otherwise the file cannot be renamed.
+		closeDatabase();
+		final File[] backup = new File[1];
+		BusyIndicator.showWhile(getSite().getShell().getDisplay(), new Runnable() {
+			public void run() {
+				try {
+					backup[0] = RecordsFileRepair.execute(plan[0]);
+				} catch (Exception e) {
+					error[0] = e;
+				}
+			}
+		});
+		openDatabase(file);
+		if (error[0] != null) {
+			MessageDialog.openError(getSite().getShell(), "Repair Object Database",
+					"The repair failed:\n" + error[0].getMessage());
+		} else {
+			MessageDialog.openInformation(getSite().getShell(), "Repair Object Database",
+					file.getName() + " has been repaired: " + kept + " of " + total
+							+ " records kept.\n\nThe original file was saved as " + backup[0].getName() + ".");
+		}
+	}
+
+	private void updateIssues() {
+		issuesTable.removeAll();
+		ISharedImages images = PlatformUI.getWorkbench().getSharedImages();
+		if (openError != null) {
+			TableItem item = new TableItem(issuesTable, SWT.NONE);
+			item.setImage(images.getImage(ISharedImages.IMG_OBJS_ERROR_TSK));
+			item.setText(new String[] { "Error", "", "", "", openError });
+		}
+		int errors = 0;
+		int warnings = 0;
+		if (report != null) {
+			for (Issue issue : report.getIssues()) {
+				TableItem item = new TableItem(issuesTable, SWT.NONE);
+				item.setData(issue);
+				item.setImage(images.getImage(severityImage(issue.getSeverity())));
+				item.setText(new String[] { severityLabel(issue.getSeverity()),
+						issue.getIndex() >= 0 ? String.valueOf(issue.getIndex()) : "",
+						issue.getKey() != null ? issue.getKey() : "",
+						issue.getOffset() >= 0 ? String.valueOf(issue.getOffset()) : "",
+						issue.getMessage() });
+			}
+			errors = report.count(Severity.ERROR);
+			warnings = report.count(Severity.WARNING);
+		}
+		if (openError != null) {
+			errors++;
+		}
+		String title = "Issues";
+		if (errors > 0 || warnings > 0) {
+			title += " (" + (errors + warnings) + ")";
+			issuesItem.setImage(images.getImage(errors > 0 ? ISharedImages.IMG_OBJS_ERROR_TSK
+					: ISharedImages.IMG_OBJS_WARN_TSK));
+		} else {
+			issuesItem.setImage(null);
+		}
+		issuesItem.setText(title);
+	}
+
+	private static String severityImage(Severity severity) {
+		switch (severity) {
+		case ERROR:
+			return ISharedImages.IMG_OBJS_ERROR_TSK;
+		case WARNING:
+			return ISharedImages.IMG_OBJS_WARN_TSK;
+		default:
+			return ISharedImages.IMG_OBJS_INFO_TSK;
+		}
+	}
+
+	private static String severityLabel(Severity severity) {
+		switch (severity) {
+		case ERROR:
+			return "Error";
+		case WARNING:
+			return "Warning";
+		default:
+			return "Info";
+		}
+	}
+
+	/** Selects the record with the given index position in the record table. */
+	private void selectRecord(int index) {
+		if (index < 0 || db == null || index >= numRecords) {
+			return;
+		}
+		int row = findRow(index);
+		if (row < 0 && filterText.getText().length() > 0) {
+			// Not visible under the current filter: clear it.
+			filterText.setText("");
+			row = findRow(index);
+		}
+		if (row >= 0) {
+			table.setSelection(row);
+			table.showSelection();
+			Entry entry = getEntry(index);
+			showEntryText(entry);
+		}
+	}
+
+	private int findRow(int index) {
+		for (int row = 0; row < visibleIndices.length; row++) {
+			if (visibleIndices[row] == index) {
+				return row;
+			}
+		}
+		return -1;
 	}
 
 	private void closeDatabase() {
@@ -292,12 +570,15 @@ public class ObjectDBView extends ViewPart {
 		db = null;
 		dbFile = null;
 		numRecords = 0;
+		report = null;
+		openError = null;
 		cache.clear();
 		visibleIndices = new int[0];
 		if (table != null && !table.isDisposed()) {
 			setPartName("Object DB");
 			setTitleToolTip(null);
 			showEntry(null);
+			updateIssues();
 		}
 	}
 
@@ -339,20 +620,38 @@ public class ObjectDBView extends ViewPart {
 	}
 
 	private void updateStatus() {
-		if (db == null) {
-			statusLabel.setText("No database open (use toolbar or drop a *.rdf file)");
+		String text;
+		if (dbFile == null) {
+			text = "No database open (use toolbar or drop a *.rdf file)";
+		} else if (db == null) {
+			text = "Cannot open database";
 		} else if (visibleIndices.length == numRecords) {
-			statusLabel.setText(numRecords + " records");
+			text = numRecords + " records";
 		} else {
-			statusLabel.setText(visibleIndices.length + " of " + numRecords + " records");
+			text = visibleIndices.length + " of " + numRecords + " records";
 		}
-		statusLabel.getParent().layout(new org.eclipse.swt.widgets.Control[] { statusLabel });
+		int errors = report != null ? report.count(Severity.ERROR) : 0;
+		int warnings = report != null ? report.count(Severity.WARNING) : 0;
+		if (openError != null) {
+			errors++;
+		}
+		if (errors > 0 || warnings > 0) {
+			text += " - " + errors + (errors == 1 ? " error, " : " errors, ")
+					+ warnings + (warnings == 1 ? " warning" : " warnings");
+		}
+		statusLabel.setText(text);
+		statusLabel.setForeground(errors > 0 ? statusLabel.getDisplay().getSystemColor(SWT.COLOR_RED)
+				: null);
+		statusLabel.getParent().layout(new Control[] { statusLabel });
 	}
 
 	private void updateActions() {
 		if (refreshAction != null) {
 			refreshAction.setEnabled(dbFile != null);
-			closeAction.setEnabled(db != null);
+			checkAction.setEnabled(dbFile != null);
+			repairAction.setEnabled(dbFile != null
+					&& (openError != null || (report != null && report.hasProblems())));
+			closeAction.setEnabled(dbFile != null);
 		}
 	}
 
@@ -473,6 +772,14 @@ public class ObjectDBView extends ViewPart {
 	}
 
 	private void showEntry(Entry entry) {
+		showEntryText(entry);
+		if (entry != null && htmlItem != null) {
+			detailFolder.setSelection(entry.html ? htmlItem : textItem);
+		}
+	}
+
+	/** Fills the Text and HTML tabs without changing the selected tab. */
+	private void showEntryText(Entry entry) {
 		if (detailText == null || detailText.isDisposed()) {
 			return;
 		}
@@ -492,7 +799,6 @@ public class ObjectDBView extends ViewPart {
 			} else {
 				browser.setText("<html><body><pre>" + escapeHtml(entry.text) + "</pre></body></html>");
 			}
-			detailFolder.setSelection(entry.html ? 1 : 0);
 		}
 	}
 

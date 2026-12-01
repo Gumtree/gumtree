@@ -251,6 +251,24 @@ footer {
     color: #000;
     cursor: pointer;
 }
+.class_div_search_archive {
+	margin: 4px 0;
+	padding: 4px;
+	cursor: pointer;
+	border: 1px solid transparent;
+}
+
+.class_div_search_archive:HOVER {
+	background-color: #ccc;
+	color: #000;
+	border: 1px solid #666;
+}
+
+.class_a_archive_more {
+	display: inline-block;
+	margin: 12px 0;
+}
+
 .class_span_currentpath {
 	display: inline-block;
 	padding: 4px 4px 2px;
