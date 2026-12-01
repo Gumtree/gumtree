@@ -428,16 +428,43 @@ public abstract class BaseRecordsFile {
 		}
 		while (endIndexPtr > dataStartPtr) {
 			RecordHeader first = getRecordAt(dataStartPtr);
+			if (first == null) {
+				// Orphaned space at the start of the data region (not owned by
+				// any record). This can exist in files written by older
+				// versions of this method. Reclaim it for the index by
+				// skipping to the next record, or to the end of the index if
+				// there is no record after it.
+				RecordHeader next = getFirstRecordAfter(dataStartPtr);
+				long newStart = next != null ? next.dataPointer : Math.max(
+						endIndexPtr, getFileLength());
+				if (getFileLength() < newStart) {
+					setFileLength(newStart);
+				}
+				dataStartPtr = newStart;
+				writeDataStartPtrHeader(dataStartPtr);
+				continue;
+			}
+			// The region released for the index is the record's full capacity,
+			// which can be larger than its data count. Remember it before the
+			// header is changed, otherwise unowned space is left behind.
+			long releasedEnd = first.dataPointer + (long) first.dataCapacity;
 			byte[] data = readRecordData(first);
 			first.dataPointer = getFileLength();
 			first.dataCapacity = data.length;
 			setFileLength(first.dataPointer + data.length);
 			writeRecordData(first, data);
 			writeRecordHeaderToIndex(first);
-			dataStartPtr += first.dataCapacity;
+			dataStartPtr = releasedEnd;
 			writeDataStartPtrHeader(dataStartPtr);
 		}
 	}
+
+	/**
+	 * Returns the record with the lowest data pointer that is greater than or
+	 * equal to targetFp, or null if there is no such record.
+	 */
+	protected abstract RecordHeader getFirstRecordAfter(long targetFp)
+			throws RecordsFileException;
 
 	/**
 	 * Closes the file.
