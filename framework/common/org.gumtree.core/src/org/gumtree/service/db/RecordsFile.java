@@ -102,7 +102,23 @@ public class RecordsFile extends BaseRecordsFile {
 		return null;
 	}
 	/**
-	 * Closes the database. 
+	 * Returns the record with the lowest data pointer that is greater than or
+	 * equal to targetFp, or null if there is none. (O(n) mem accesses)
+	 */
+	protected RecordHeader getFirstRecordAfter(long targetFp) throws RecordsFileException {
+		RecordHeader found = null;
+		Enumeration e = memIndex.elements();
+		while (e.hasMoreElements()) {
+			RecordHeader next = (RecordHeader) e.nextElement();
+			if (next.dataPointer >= targetFp
+					&& (found == null || next.dataPointer < found.dataPointer)) {
+				found = next;
+			}
+		}
+		return found;
+	}
+	/**
+	 * Closes the database.
 	 */
 	public synchronized void close() throws IOException, RecordsFileException {
 		try {

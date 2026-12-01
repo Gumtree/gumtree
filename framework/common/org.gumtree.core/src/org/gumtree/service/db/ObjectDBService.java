@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -194,9 +195,19 @@ public class ObjectDBService {
 	}
 
 	public void close() {
+		// Remove this instance from the cache whichever key it was registered
+		// under: getDb(name) uses the file name, getDb(path, name) uses the
+		// full path. Synchronize on the class to match the static getDb().
+		synchronized (ObjectDBService.class) {
+			Iterator<Entry<String, ObjectDBService>> it = dbMap.entrySet().iterator();
+			while (it.hasNext()) {
+				if (it.next().getValue() == this) {
+					it.remove();
+				}
+			}
+		}
 		try {
 			db.close();
-			dbMap.remove(name);
 		} catch (IOException e) {
 			// TODO Auto-generated catch block
 			e.printStackTrace();
