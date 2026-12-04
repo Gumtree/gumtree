@@ -70,13 +70,13 @@ public class BilbyCruisePageWidget extends AbstractCruisePageWidget {
 			reactorWidget.setExpandingEnabled(true);
 
 			// Shutter Status
-			PGroup shutterGroup = createGroup("SHUTTER STATUS",
-					SharedImage.SHUTTER.getImage());
-			ShutterGroupWidget shutterStatuswidget = new ShutterGroupWidget(
-					shutterGroup, SWT.NONE);
-			configureWidget(shutterStatuswidget);
-			shutterGroup.setExpanded(true);
-			shutterStatuswidget.render();
+//			PGroup shutterGroup = createGroup("SHUTTER STATUS",
+//					SharedImage.SHUTTER.getImage());
+//			ShutterGroupWidget shutterStatuswidget = new ShutterGroupWidget(
+//					shutterGroup, SWT.NONE);
+//			configureWidget(shutterStatuswidget);
+//			shutterGroup.setExpanded(true);
+//			shutterStatuswidget.render();
 
 			// Server Status
 			PGroup sicsStatusGroup = createGroup("SERVER STATUS", 
