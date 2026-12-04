@@ -41,6 +41,7 @@ public class ServerStatusWidget extends ExtendedWidgetComposite {
 
 	@Override
 	protected void handleSicsConnect() {
+		updateUI(null);
 	}
 
 	@Override
